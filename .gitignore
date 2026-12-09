@@ -1,0 +1,69 @@
+# Build output: root binaries, test binaries, goreleaser output
+/lqr
+/lqr-test
+/localhosted
+*.exe
+*.test
+/dist/
+/build/
+/checksums.txt
+
+# Never ignore the command source. The binary rules above are root-anchored;
+# this keeps a future broad `lqr` pattern from swallowing cmd/lqr.
+!cmd/lqr/
+!cmd/lqr/**
+
+# Go tooling
+*.out
+*.prof
+*.pprof
+coverage.*
+go.work
+go.work.sum
+
+# Local lqr state and temp files (normally under ~/.lqr)
+.lqr/
+*.tmp
+exposures-*.tmp
+*.log
+
+# OS junk
+.DS_Store
+._*
+Thumbs.db
+ehthumbs.db
+desktop.ini
+*.stackdump
+
+# Editor / IDE junk
+.idea/
+.vscode/
+.fleet/
+*.code-workspace
+*.swp
+*.swo
+*~
+*.orig
+*.rej
+*.suo
+*.user
+
+# Local env and key material: never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+
+# Agent scratch directories
+.opencode/
+.claude/
+.cursor/
+.windsurf/
+.aider*
+
+# Internal planning docs, not part of the public release
+/.internal/

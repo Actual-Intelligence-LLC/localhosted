@@ -1,0 +1,113 @@
+# localhosted
+
+Expose any `localhost:PORT` as a shareable link + QR. Windows-first, zero
+config, no deploy, no hosted account. One static binary (`lqr`) orchestrating
+transports already on the machine (Tailscale first, LAN as the no-dependency
+fallback).
+
+Local by default: tailnet-only when Tailscale is up, LAN otherwise.
+`--public` is the explicit internet opt-in.
+
+## When to use
+
+- Demo a local build on a phone or to a client with no preview deploy.
+- Hand a public URL to Stripe/GitHub-style webhooks or OAuth against localhost.
+- Reach your own local tools (opencode web, Jupyter, ComfyUI) on the go.
+- Temp share with auto-teardown instead of leftover infra.
+
+## Commands
+
+| Command | Result |
+|---|---|
+| `lqr [port]` | Local. Tailnet via `tailscale serve` when Tailscale is up, LAN link otherwise. Auto-detects the port if omitted. |
+| `lqr [port] --public` | Public internet. Tailscale funnel when up, otherwise a Cloudflare quick tunnel. Requires an explicit port. |
+| `lqr [port] --private` | Explicit tailnet-only via `tailscale serve`. |
+| `lqr [port] --lan` | Same-Wi-Fi `http://<lan-ip>:port` link. No Tailscale involved. |
+| `lqr [port] --password -` | Read the password from stdin. Behind a tunnel this fronts the app; on LAN it protects the lqr link only. `LQR_PASSWORD` also works. |
+| `lqr [port] --expires 2h` | Auto-teardown after duration (`30m`, `8h`). Default 8h on public, none otherwise. `0` disables. On LAN it only stops tracking. |
+| `lqr [port] --color` | Random light QR background. Terminal only, scannable, never affects the code. |
+| `lqr [port] --json` | Exactly one JSON object on stdout (see contract). Human output suppressed. |
+| `lqr ls` | Active exposures with live/stale status. |
+| `lqr kill <port>\|all` | Tear down tracked exposures only. Untracked ports are refused. |
+
+Flags work before or after the port: `lqr 3000 --public` == `lqr --public 3000`.
+Choose at most one of `--private`, `--public`, `--lan`.
+
+## Output contract (`--json`)
+
+With `--json`, stdout carries a JSON object. A normal expose prints one
+object. A fatal error also prints one object and exits non-zero. A supervisor
+that loses its tunnel prints a second object with the failure reason. All
+human warnings and notices go to stderr as well.
+
+```json
+{"url":"https://<node>.<tail>.ts.net","qr_url":"https://lqr:<pw>@<node>.<tail>.ts.net","port":3000,"transport":"funnel","protected":true,"expires_at":"2026-12-06T18:23:54-06:00"}
+```
+
+`qr_url` (autologin, password baked in) appears only when protected and
+matches the QR code. `expires_at` appears only when an expiry is active.
+The printed text URL and the clipboard always carry the clean `url`. Do not
+log `qr_url`: it contains the password.
+
+`errors` is an array of human-readable messages. It includes fatal errors and
+non-fatal warnings (public IP, missing password, state problems, clipboard/QR
+issues). It is omitted when empty. A fatal example:
+
+```json
+{"url":"","port":0,"transport":"","protected":false,"errors":["nothing listening on 127.0.0.1:3000"]}
+```
+
+`--json` also applies to the other commands. `lqr ls --json`:
+
+```json
+{"exposures":[{"port":3000,"transport":"serve","url":"https://<node>.<tail>.ts.net","created":"2026-12-07T20:00:00Z","protected":false,"status":"live"}]}
+```
+
+`lqr kill 3000 --json`:
+
+```json
+{"port":3000,"transport":"serve","removed":1}
+```
+
+`lqr kill all --json` omits `port`/`transport` and reports `"removed":N`. `lqr --version --json`:
+
+```json
+{"version":"0.2.0","commit":"...","built":"..."}
+```
+
+`-h` is not an error: usage goes to stderr and no object is printed.
+
+## Rules
+
+1. Public link ⇒ `--public` plus a password and `--expires`. No exceptions for demos.
+2. Exec-capable tools (opencode, Jupyter, anything with file/shell access):
+   prefer `--private` or `--lan`; public only with password + short expiry.
+3. With `--password` (or any expiry) the process blocks in the foreground as a
+   supervisor — launch it detached and read the first stdout line.
+4. Never `kill` ports this skill didn't expose; `lqr` refuses them anyway.
+5. When done, `lqr kill <port>` — or, for public links, let the expiry reap it. Verify with `lqr ls`.
+
+## Gotchas (learned the hard way)
+
+- LAN mode has no TLS, and `--password` protects the lqr link, not an app that
+  already listens on the LAN interface. If the app is loopback-only, the proxy
+  is the LAN listener and the password does protect it. `--expires` on LAN only
+  stops lqr tracking; the app keeps running. If the only address is public,
+  `--lan` warns that the link is not private.
+
+- The supervisor owns the proxy process. Use a persistent background
+  mechanism, not a subshell tied to your session: if the shell dies, the proxy
+  stops. A tailscale mapping persists in tailscaled config, so run
+  `lqr kill <port>` (or check `lqr ls`) afterward. On Unix, SIGTERM and SIGHUP
+  trigger teardown.
+- The tailscale mapping is the default `:443` front. If another service already
+  serves `:443`, `lqr` refuses rather than overwriting it; free that front with
+  `tailscale serve --https=443 off` first if it is disposable.
+- `--password` values with `@ : / %` are fine but must be shell-quoted.
+  Prefer `LQR_PASSWORD` or `--password -`: a flag value is visible in the
+  process list and shell history.
+- Piped stdout disables the QR (tier 4 → tier 5 downgrade). The link still prints.
+- `tailscale serve --bg <port>` syntax churns across Tailscale versions. If
+  expose fails after a Tailscale update, suspect the CLI flags first.
+- Clipboard copy warns (never fails) on headless sessions or missing Linux
+  backends (`xclip`/`xsel`).
