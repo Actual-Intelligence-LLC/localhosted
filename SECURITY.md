@@ -9,12 +9,12 @@
 Links are local by default: tailnet-only when Tailscale is up, same Wi-Fi otherwise. `--public` is the explicit opt-in for an internet-reachable link. When you share publicly:
 
 1. Pass a password via `LQR_PASSWORD` or `--password -`, so the browser asks for credentials and the secret stays out of argv and shell history.
-2. Pass `--expires`, for example `--expires 2h`, so the link dies alone. Public links default to eight hours. On a LAN link, `--expires` only makes `lqr` forget the link; the app keeps running.
+2. Pass `--expires`, for example `--expires 2h`, so the link dies alone. Public links default to eight hours. On a LAN link, `--expires` stops the proxy; the app keeps running.
 3. Never expose tools that can run code (Jupyter, ComfyUI, editor servers, database consoles) to the public internet. Use `lqr 3000 --private` so only your tailnet can reach them.
 
 The QR code signs the phone in directly when you set a password. Treat a displayed QR like the password itself: anyone who photographs it gets in. LAN mode serves plain HTTP, so a password on a LAN link crosses the Wi-Fi unencrypted; prefer `--private` or `--public` (both HTTPS) for anything sensitive.
 
-The password protects the lqr link, not the app. If the app itself listens on the LAN interface, `http://<lan-ip>:<app-port>` stays reachable without auth in LAN mode. On a host whose only address is public, `--lan` warns that the link is not private. Basic auth has no lockout, and browsers resend the credential on cross-site requests, so it is not a CSRF defense and a short password is guessable. Use a long random password and a short expiry on public links.
+The password protects the lqr link, not the app. LAN mode always uses lqr's proxy; without a password, anyone on the same Wi-Fi can reach it. If the app itself also listens on the LAN interface, that app port stays reachable without auth, so the password only protects the proxy. On a host whose only address is public, `--lan` refuses; use `--public` with a password and expiry, or `--private`. Basic auth has no lockout, and browsers resend the credential on cross-site requests, so it is not a CSRF defense and a short password is guessable. Use a long random password and a short expiry on public links.
 
 ## What `localhosted` stores
 

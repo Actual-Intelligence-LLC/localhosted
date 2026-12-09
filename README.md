@@ -74,7 +74,7 @@ lqr kill <port>                       # tear down one exposure (tracked ports on
 
 Flags work before or after the port: `lqr --public <port>` matches `lqr <port> --public`. Omit the port and `lqr` scans common ports (3000, 8080, 4096, 8000, 5173, and others). `--public` requires an explicit port, so a scanned service is never published by accident.
 
-With `--json`, failures still print one object with a human-readable `errors` array and exit non-zero. `--json` also works on `lqr ls`, `lqr kill`, and `--version`.
+With `--json`, failures still print one object with a human-readable `errors` array and exit non-zero. `--json` also works on `lqr ls`, `lqr kill`, and `--version`. A LAN expose prints its object and then stays in the foreground while the proxy runs; launch it detached and read the first line.
 
 ## Transports
 
@@ -85,12 +85,12 @@ With `--json`, failures still print one object with a human-readable `errors` ar
 | Tailscale serve | `https://<node>.<tail>.ts.net` | tailnet only | default when Tailscale is up |
 | Tailscale funnel | same address | anywhere | `--public` with Tailscale up |
 | Cloudflare quick tunnel | `https://<random>.trycloudflare.com` | anywhere | `--public` without Tailscale; the address changes every run |
-| LAN plus QR | `http://<lan-ip>:<port>` | same Wi-Fi | Tailscale down, or `--lan` |
+| LAN plus QR | `http://<lan-ip>:<proxy-port>` | same Wi-Fi | Tailscale down, or `--lan` |
 | LAN link | same as above, printed text only | same Wi-Fi | output is piped, or the QR cannot render |
 
 With `--password`, the QR signs the phone in directly. The printed link and the clipboard never include the password; the browser asks for it.
 
-LAN mode has no TLS. Without `--password`, the app itself must listen on the LAN interface. With `--password`, lqr's proxy is the LAN listener and can front a loopback-only app; if the app also binds the LAN interface, it stays reachable directly and the password only protects the lqr link. An expiry on a LAN link only makes `lqr` forget it; the app keeps running. If the machine's only address is public, `--lan` warns: the link is not private.
+LAN mode always uses lqr's proxy as the LAN listener, so a loopback-only app works. Without `--password`, that proxy is open to the same Wi-Fi; with a password, it prompts. If the app also binds the LAN interface, it stays reachable directly, so the password only protects the lqr link. LAN has no TLS, and `lqr` stays in the foreground while the proxy runs. An expiry stops the proxy; the app keeps running. If the machine's only address is public, `--lan` refuses; use `--public` with a password and expiry, or `--private`.
 
 ## Skill
 

@@ -10,8 +10,6 @@ import (
 	"net/url"
 	"strconv"
 	"time"
-
-	"github.com/Actual-Intelligence-LLC/localhosted/internal/notice"
 )
 
 // Start runs an auth reverse-proxy in front of localhost:targetPort.
@@ -68,7 +66,6 @@ func Start(targetPort int, password, proto string, extraIPs ...string) (proxyPor
 		ln, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
 		if err != nil {
 			if ip == "::1" {
-				notice.Warnf("no ::1 listener (%v)", err)
 				continue
 			}
 			for _, l := range listeners {

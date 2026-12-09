@@ -31,7 +31,7 @@ func PrintStatus(protected bool, expiresAt time.Time, transport string) {
 	}
 	if !expiresAt.IsZero() {
 		if transport == "lan" {
-			fmt.Printf("  Expires: %s (lqr stops tracking; app keeps running).\n", expiresAt.Format("15:04 Mon"))
+			fmt.Printf("  Expires: %s (lqr stops its proxy; app keeps running).\n", expiresAt.Format("15:04 Mon"))
 		} else {
 			fmt.Printf("  Expires: %s (auto-teardown).\n", expiresAt.Format("15:04 Mon"))
 		}
@@ -45,6 +45,6 @@ func PrintLAN(url string, port int) {
 	fmt.Printf("  URL: %s\n\n", url)
 	fmt.Println("  LAN via wifi — same network only, no tailscale.")
 	fmt.Println("  Phone: join same wifi, open URL as-is.")
-	fmt.Println("  Note: app must listen on LAN/0.0.0.0, not localhost-only.")
-	fmt.Println("  Kill:  lqr kill <port>  (forgets it; app keeps running)")
+	fmt.Println("  Note: lqr proxies the app; it can stay bound to localhost.")
+	fmt.Println("  Kill:  lqr kill <port>  (stops the proxy; app keeps running)")
 }

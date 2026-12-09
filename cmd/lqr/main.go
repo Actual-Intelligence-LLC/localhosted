@@ -242,11 +242,12 @@ func main() {
 		if err != nil {
 			fail("lan ip: %v", err)
 		}
-		if pw != "" {
-			startProxy(ip)
+		if !detect.IsPrivate(ip) {
+			fail("LAN address %s is public; refusing to expose it without auth — use --public with a password and expiry, or --private", ip)
 		}
+		startProxy(ip)
 		url = tunnel.ServeLAN(ip, exposePort)
-		for _, msg := range lanWarnings(ip, port, exposePort, pw != "") {
+		for _, msg := range lanWarnings(ip, port, pw != "") {
 			notice.Warnf("%s", msg)
 		}
 	case *private:
@@ -325,11 +326,12 @@ func main() {
 			if err != nil {
 				fail("lan ip: %v", err)
 			}
-			if pw != "" {
-				startProxy(ip)
+			if !detect.IsPrivate(ip) {
+				fail("LAN address %s is public; refusing to expose it without auth — use --public with a password and expiry, or --private", ip)
 			}
+			startProxy(ip)
 			url = tunnel.ServeLAN(ip, exposePort)
-			for _, msg := range lanWarnings(ip, port, exposePort, pw != "") {
+			for _, msg := range lanWarnings(ip, port, pw != "") {
 				notice.Warnf("%s", msg)
 			}
 		}
@@ -437,36 +439,27 @@ func publicWarnings(pw string) []string {
 	return []string{"public link has no password; anyone with the URL can reach it"}
 }
 
-// lanWarnings returns humanized warnings for a LAN exposure. A public-only
-// host is called out explicitly: --lan is not private there. When protected,
-// the link is the proxy port, so probe that instead of the app port.
-func lanWarnings(ip string, appPort, proxyPort int, protected bool) []string {
-	var out []string
-	if !detect.IsPrivate(ip) {
-		out = append(out, "this is a public IP address; the link may be reachable from the internet")
-	}
+// lanWarnings returns humanized warnings for a LAN exposure. The proxy is the
+// link; without a password it is open to the same Wi-Fi.
+func lanWarnings(ip string, appPort int, protected bool) []string {
 	if protected {
 		if detect.OpenOn(ip, appPort) {
-			out = append(out, fmt.Sprintf("the app also answers on %s:%d without auth; the password only protects the lqr link", ip, appPort))
+			return []string{fmt.Sprintf("the app also answers on %s:%d without auth; the password only protects the lqr link", ip, appPort)}
 		}
-		if proxyPort != 0 && !detect.OpenOn(ip, proxyPort) {
-			out = append(out, fmt.Sprintf("nothing is listening on %s:%d; the LAN link will not load", ip, proxyPort))
-		}
-		return out
+		return nil
 	}
-	if detect.OpenOn(ip, appPort) {
-		return out
-	}
-	out = append(out, fmt.Sprintf("nothing is listening on %s:%d; the LAN link will not load", ip, appPort))
-	return out
+	return []string{"LAN proxy has no password; anyone on this Wi-Fi can reach it"}
 }
 
 // record persists the exposure and reports failure. Callers treat a failed
 // write as fatal for transports whose mapping outlives the process.
 func record(appPort int, transport, url string, exposePort int, protected bool, expiresAt time.Time, pid int, front string) error {
 	e := state.Entry{Port: appPort, Transport: transport, URL: url, Created: time.Now(), OwnerPID: os.Getpid()}
+	if exposePort != appPort {
+		e.ProxyPort = exposePort
+	}
 	if protected {
-		e.ProxyPort, e.Protected = exposePort, true
+		e.Protected = true
 	}
 	if !expiresAt.IsZero() {
 		e.ExpiresAt = &expiresAt
@@ -537,7 +530,7 @@ func teardown(appPort, exposePort int, transport, front string, stopProxy, stopT
 		}
 	}
 	if transport == "lan" {
-		reason = strings.Replace(reason, "torn down", "lqr stopped tracking it (app keeps running)", 1)
+		reason = strings.Replace(reason, "torn down", "lqr stopped its proxy (app keeps running)", 1)
 	}
 	if jsonMode {
 		all := notice.Warnings()
@@ -590,9 +583,11 @@ func cleanupEntry(e state.Entry) error {
 }
 
 // offFronts removes tailscale fronts for an entry. When the recorded front
-// is known, that is the only one touched. It reports an error when tailscale
-// cannot be queried or the front cannot be removed, so callers can avoid
-// dropping the only state entry for a still-live mapping.
+// is known, it is removed only when exactly one handler is on it and that
+// handler still points at the backend lqr recorded. A front with multiple
+// handlers is left alone and returns an error if any handler still points at
+// our backend, so state is kept. A front that was retaken (nothing points at
+// us) is left alone and returns nil, so stale state can be dropped.
 func offFronts(e state.Entry) error {
 	if e.Transport != "funnel" && e.Transport != "serve" {
 		return nil
@@ -602,15 +597,29 @@ func offFronts(e state.Entry) error {
 		if err != nil {
 			return fmt.Errorf("cannot read tailscale serve status: %w", err)
 		}
-		found := false
+		var fronts []tunnel.Mapping
 		for _, m := range maps {
 			if m.Front == e.Front {
-				found = true
-				break
+				fronts = append(fronts, m)
 			}
 		}
-		if !found {
+		if len(fronts) == 0 {
 			return nil // already gone
+		}
+		expected := e.Port
+		if e.ProxyPort != 0 {
+			expected = e.ProxyPort
+		}
+		if len(fronts) != 1 {
+			if !frontHasBackend(fronts, expected) {
+				notice.Warnf("front %s no longer serves :%d; leaving it", e.Front, expected)
+				return nil
+			}
+			return fmt.Errorf("front %s has %d handlers and still serves :%d", e.Front, len(fronts), expected)
+		}
+		if ok, live := frontBackendsMatch(fronts, expected); !ok {
+			notice.Warnf("front %s now serves %s, not :%d; leaving it", e.Front, live, expected)
+			return nil
 		}
 		if err := tunnel.OffFront(e.Front); err != nil {
 			return fmt.Errorf("front %s not removed: %w", e.Front, err)
@@ -631,6 +640,30 @@ func offFronts(e state.Entry) error {
 		}
 	}
 	return nil
+}
+
+// frontBackendsMatch reports whether every handler on a front points at wantPort.
+func frontBackendsMatch(fronts []tunnel.Mapping, wantPort int) (bool, string) {
+	want := strconv.Itoa(wantPort)
+	for _, m := range fronts {
+		u, err := url.Parse(m.Proxy)
+		if err != nil || u.Port() != want {
+			return false, m.Proxy
+		}
+	}
+	return true, ""
+}
+
+// frontHasBackend reports whether any handler on a front points at wantPort.
+func frontHasBackend(fronts []tunnel.Mapping, wantPort int) bool {
+	want := strconv.Itoa(wantPort)
+	for _, m := range fronts {
+		u, err := url.Parse(m.Proxy)
+		if err == nil && u.Port() == want {
+			return true
+		}
+	}
+	return false
 }
 
 func runLs() {
@@ -681,6 +714,9 @@ func live(e state.Entry, maps []tunnel.Mapping, mapsKnown bool) string {
 	case "lan":
 		p := e.Port
 		if e.ProxyPort != 0 {
+			if e.OwnerPID != 0 && !proc.Alive(e.OwnerPID) {
+				return "stale (process gone)"
+			}
 			p = e.ProxyPort
 		}
 		if detect.Open(p) {

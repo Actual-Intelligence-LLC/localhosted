@@ -22,9 +22,9 @@ Local by default: tailnet-only when Tailscale is up, LAN otherwise.
 | `lqr [port]` | Local. Tailnet via `tailscale serve` when Tailscale is up, LAN link otherwise. Auto-detects the port if omitted. |
 | `lqr [port] --public` | Public internet. Tailscale funnel when up, otherwise a Cloudflare quick tunnel. Requires an explicit port. |
 | `lqr [port] --private` | Explicit tailnet-only via `tailscale serve`. |
-| `lqr [port] --lan` | Same-Wi-Fi `http://<lan-ip>:port` link. No Tailscale involved. |
+| `lqr [port] --lan` | Same-Wi-Fi `http://<lan-ip>:<proxy-port>` link. No Tailscale involved. |
 | `lqr [port] --password -` | Read the password from stdin. Behind a tunnel this fronts the app; on LAN it protects the lqr link only. `LQR_PASSWORD` also works. |
-| `lqr [port] --expires 2h` | Auto-teardown after duration (`30m`, `8h`). Default 8h on public, none otherwise. `0` disables. On LAN it only stops tracking. |
+| `lqr [port] --expires 2h` | Auto-teardown after duration (`30m`, `8h`). Default 8h on public, none otherwise. `0` disables. On LAN it stops the proxy; the app keeps running. |
 | `lqr [port] --color` | Random light QR background. Terminal only, scannable, never affects the code. |
 | `lqr [port] --json` | Exactly one JSON object on stdout (see contract). Human output suppressed. |
 | `lqr ls` | Active exposures with live/stale status. |
@@ -37,8 +37,10 @@ Choose at most one of `--private`, `--public`, `--lan`.
 
 With `--json`, stdout carries a JSON object. A normal expose prints one
 object. A fatal error also prints one object and exits non-zero. A supervisor
-that loses its tunnel prints a second object with the failure reason. All
-human warnings and notices go to stderr as well.
+that loses its tunnel prints a second object with the failure reason. A LAN
+expose prints its object, then stays in the foreground while the proxy runs;
+launch it detached and read the first line. All human warnings and notices go
+to stderr as well.
 
 ```json
 {"url":"https://<node>.<tail>.ts.net","qr_url":"https://lqr:<pw>@<node>.<tail>.ts.net","port":3000,"transport":"funnel","protected":true,"expires_at":"2026-12-06T18:23:54-06:00"}
@@ -82,18 +84,18 @@ issues). It is omitted when empty. A fatal example:
 1. Public link ⇒ `--public` plus a password and `--expires`. No exceptions for demos.
 2. Exec-capable tools (opencode, Jupyter, anything with file/shell access):
    prefer `--private` or `--lan`; public only with password + short expiry.
-3. With `--password` (or any expiry) the process blocks in the foreground as a
-   supervisor — launch it detached and read the first stdout line.
+3. With `--password`, any expiry, or LAN mode, the process blocks in the
+   foreground as a supervisor — launch it detached and read the first stdout line.
 4. Never `kill` ports this skill didn't expose; `lqr` refuses them anyway.
 5. When done, `lqr kill <port>` — or, for public links, let the expiry reap it. Verify with `lqr ls`.
 
 ## Gotchas (learned the hard way)
 
-- LAN mode has no TLS, and `--password` protects the lqr link, not an app that
-  already listens on the LAN interface. If the app is loopback-only, the proxy
-  is the LAN listener and the password does protect it. `--expires` on LAN only
-  stops lqr tracking; the app keeps running. If the only address is public,
-  `--lan` warns that the link is not private.
+- LAN mode always runs lqr's proxy and stays in the foreground. It has no TLS;
+  without `--password`, anyone on the Wi-Fi can reach the proxy. `--password`
+  protects the proxy, not an app that already listens on the LAN interface.
+  `--expires` on LAN stops the proxy; the app keeps running. If the only
+  address is public, `--lan` refuses; use `--public` or `--private`.
 
 - The supervisor owns the proxy process. Use a persistent background
   mechanism, not a subshell tied to your session: if the shell dies, the proxy

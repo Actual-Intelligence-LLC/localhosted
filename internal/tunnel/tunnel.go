@@ -61,10 +61,9 @@ func Up() bool {
 }
 
 // ServeLAN is tier 4/5: no tailscale, no cloudflare, just
-// http://<lan-ip>:port. The caller supplies the IP so the proxy binds to the
-// same interface the link points at. Without --password the app must listen
-// on LAN or 0.0.0.0; with --password the proxy is the LAN listener and can
-// front a loopback-only app.
+// http://<lan-ip>:proxy-port. The caller supplies the IP so the proxy binds to
+// the same interface the link points at. lqr's proxy is the LAN listener, so
+// a loopback-only app works; without a password the proxy is open to the LAN.
 func ServeLAN(ip string, port int) string {
 	return "http://" + ip + ":" + strconv.Itoa(port)
 }
