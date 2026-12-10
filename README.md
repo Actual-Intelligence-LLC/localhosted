@@ -41,20 +41,16 @@ lqr <port> --public --expires 2h
 
 ## Install
 
-Build from source with Go 1.22 or later:
+Download the build for your macOS, Windows, or Linux machine from [GitHub Releases](https://github.com/Actual-Intelligence-LLC/localhosted/releases/latest). No Go setup is needed.
 
-```sh
-git clone https://github.com/Actual-Intelligence-LLC/localhosted
-cd localhosted
-go install ./cmd/lqr
-```
+Pick the archive for your operating system and architecture, unpack it, and run `lqr` (`lqr.exe` on Windows). Put the binary on your `PATH` if you want to run it from any directory. The macOS and Linux builds are `.tar.gz`; the Windows builds are `.zip`.
 
-Or build a local binary: `go build -o lqr ./cmd/lqr`.
-
-Packaged installs (winget, scoop, brew) are on the way. `lqr` uses Tailscale and Cloudflare when they are present; neither is required:
+`lqr` uses Tailscale and Cloudflare when they are present; neither is required:
 
 - Tailscale Desktop with the CLI turned on gives stable private links and `--public` funnel links.
 - `cloudflared` gives public links without Tailscale: `winget install Cloudflare.cloudflared`.
+
+Packaged installs (winget, scoop, brew) are on the way.
 
 ## Share
 
