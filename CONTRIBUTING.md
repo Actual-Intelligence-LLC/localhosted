@@ -31,6 +31,8 @@ What is unverified:
 3. Signal handling: SIGTERM and SIGHUP teardown.
 4. Process cleanup: macOS has no parent-death signal, so a SIGKILLed `lqr` can leave `cloudflared` running.
 
+CI runs macOS on branch and pull request pushes only. Tag releases skip it because GitHub's hosted macOS arm64 runners are often unavailable; the release commit's macOS check comes from its main-branch run.
+
 If you have a Mac, run the checks, expose a local server with `--private`, `--lan`, and `--password`, then run `lqr kill`. Report what breaks with your macOS version and architecture. The hard-kill test is the most useful: start a cloudflare expose, `kill -9` the lqr process, and check whether `cloudflared` is still running. Open an issue even if everything passes; a confirmed pass on Apple Silicon is as useful as a bug report.
 
 ## Releases
