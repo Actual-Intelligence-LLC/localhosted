@@ -1,10 +1,15 @@
 package main
 
 import (
+	"errors"
 	"net"
+	"os"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/Actual-Intelligence-LLC/localhosted/internal/state"
 	"github.com/Actual-Intelligence-LLC/localhosted/internal/tunnel"
 )
 
@@ -103,5 +108,181 @@ func TestLANWarnings(t *testing.T) {
 
 	if got := lanWarnings("127.0.0.1", port, true); len(got) != 0 {
 		t.Fatalf("protected warnings without app = %q", got)
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	valid := []struct {
+		name string
+		raw  []string
+		want cliArgs
+	}{
+		{"flag after port", []string{"3000", "--public"}, cliArgs{portArg: "3000", flagArgs: []string{"--public"}}},
+		{"value flag", []string{"--expires", "2h", "3000"}, cliArgs{portArg: "3000", flagArgs: []string{"--expires", "2h"}}},
+		{"password stdin", []string{"--password", "-", "3000"}, cliArgs{portArg: "3000", flagArgs: []string{"--password", "-"}}},
+		{"via cloudflare", []string{"--via", "cloudflare", "3000"}, cliArgs{portArg: "3000", flagArgs: []string{"--via", "cloudflare"}}},
+		{"kill negative port", []string{"kill", "-1"}, cliArgs{subcmd: "kill", subArg: "-1", flagArgs: []string{}}},
+		{"kill all json", []string{"kill", "all", "--json"}, cliArgs{subcmd: "kill", subArg: "all", flagArgs: []string{"--json"}}},
+		{"double dash", []string{"--", "3000"}, cliArgs{positionals: []string{"3000"}, flagArgs: []string{}}},
+	}
+	for _, tc := range valid {
+		got := parseArgs(tc.raw)
+		if got.err != nil {
+			t.Fatalf("%s: unexpected error %v", tc.name, got.err)
+		}
+		if got.portArg != tc.want.portArg || got.subcmd != tc.want.subcmd || got.subArg != tc.want.subArg ||
+			!reflect.DeepEqual(got.flagArgs, tc.want.flagArgs) || !reflect.DeepEqual(got.positionals, tc.want.positionals) {
+			t.Fatalf("%s: parseArgs(%q) = %+v, want %+v", tc.name, tc.raw, got, tc.want)
+		}
+	}
+
+	// A dash-prefixed next token is a flag, never a value. Letting flag.Parse see
+	// it would swallow it, so parseArgs rejects it up front.
+	bad := []struct {
+		name string
+		raw  []string
+	}{
+		{"json not swallowed", []string{"--expires", "--json", "3000"}},
+		{"password does not eat a flag", []string{"--password", "--lan", "3000"}},
+		{"via does not eat a flag", []string{"--via", "--public", "3000"}},
+	}
+	for _, tc := range bad {
+		got := parseArgs(tc.raw)
+		if got.err == nil || !strings.Contains(got.err.Error(), "needs an argument") {
+			t.Fatalf("%s: parseArgs(%q) err = %v, want a missing-argument error", tc.name, tc.raw, got.err)
+		}
+	}
+
+	// A bad value before the subcommand must not hide the subcommand, or the
+	// JSON error shape is wrong.
+	got := parseArgs([]string{"--expires", "--json", "kill", "18300"})
+	if got.err == nil || got.subcmd != "kill" || got.subArg != "18300" {
+		t.Fatalf("subcommand lost after a bad value: %+v", got)
+	}
+}
+
+func TestResolvePassword(t *testing.T) {
+	t.Setenv("LQR_PASSWORD", "envsecret")
+
+	if pw, err := resolvePassword("flagsecret", true); err != nil || pw != "flagsecret" {
+		t.Fatalf("explicit flag: %q err=%v", pw, err)
+	}
+	if pw, err := resolvePassword("", true); err != nil || pw != "" {
+		t.Fatalf("explicit empty flag must override the env: %q err=%v", pw, err)
+	}
+	if pw, err := resolvePassword("", false); err != nil || pw != "envsecret" {
+		t.Fatalf("env fallback: %q err=%v", pw, err)
+	}
+}
+
+func TestResolvePort(t *testing.T) {
+	live, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	port := live.Addr().(*net.TCPAddr).Port
+	if got, err := resolvePort(strconv.Itoa(port)); err != nil || got != port {
+		t.Fatalf("live port: got %d err=%v", got, err)
+	}
+
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := dead.Addr().(*net.TCPAddr).Port
+	dead.Close()
+	if _, err := resolvePort(strconv.Itoa(closed)); err == nil {
+		t.Fatalf("closed port %d accepted", closed)
+	}
+}
+
+func TestChoosePublic(t *testing.T) {
+	funnelErr := errors.New("funnel not allowed")
+	cases := []struct {
+		name        string
+		via         string
+		tailscaleUp bool
+		cloudflared bool
+		funnelErr   error
+		cloudflare  bool
+		wantsErr    bool
+		errHas      string
+	}{
+		{"funnel works", "", true, false, nil, false, false, ""},
+		{"funnel works, cloudflared too", "", true, true, nil, false, false, ""},
+		{"funnel fails, cloudflared present", "", true, true, funnelErr, true, false, ""},
+		{"funnel fails, no cloudflared", "", true, false, funnelErr, false, true, "funnel failed"},
+		{"no tailscale, cloudflared present", "", false, true, nil, true, false, ""},
+		{"neither transport", "", false, false, nil, false, true, "--lan"},
+
+		{"forced tailscale", "tailscale", true, true, nil, false, false, ""},
+		{"forced tailscale, down", "tailscale", false, true, nil, false, true, "--via cloudflare"},
+		{"forced tailscale, funnel fails", "tailscale", true, true, funnelErr, false, true, "Funnel for this node"},
+		{"forced cloudflare", "cloudflare", false, true, nil, true, false, ""},
+		{"forced cloudflare, tailscale running", "cloudflare", true, true, nil, true, false, ""},
+		{"forced cloudflare, missing binary", "cloudflare", false, false, nil, false, true, "cloudflared"},
+	}
+	for _, tc := range cases {
+		cloudflare, err := choosePublic(tc.via, tc.tailscaleUp, tc.cloudflared, tc.funnelErr)
+		if (err != nil) != tc.wantsErr || cloudflare != tc.cloudflare {
+			t.Fatalf("%s: cloudflare=%v err=%v", tc.name, cloudflare, err)
+		}
+		if tc.errHas != "" && !strings.Contains(err.Error(), tc.errHas) {
+			t.Fatalf("%s: error %q does not mention %q", tc.name, err, tc.errHas)
+		}
+		if tc.funnelErr != nil && err != nil && !strings.Contains(err.Error(), tc.funnelErr.Error()) {
+			t.Fatalf("%s: error lost the funnel failure: %v", tc.name, err)
+		}
+	}
+}
+
+// testPort returns a closed port, or a live one when live is true.
+func testPort(t *testing.T, live bool) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if !live {
+		ln.Close()
+		return port
+	}
+	t.Cleanup(func() { ln.Close() })
+	return port
+}
+
+func TestLive(t *testing.T) {
+	up := testPort(t, true)
+	down := testPort(t, false)
+	maps := []tunnel.Mapping{{Front: "443", Proxy: "http://127.0.0.1:" + strconv.Itoa(up)}}
+
+	cases := []struct {
+		name      string
+		entry     state.Entry
+		maps      []tunnel.Mapping
+		mapsKnown bool
+		want      string
+	}{
+		{"lan live", state.Entry{Port: 3000, Transport: "lan", ProxyPort: up, OwnerPID: os.Getpid()}, nil, false, "live"},
+		{"lan stale", state.Entry{Port: 3000, Transport: "lan", ProxyPort: down, OwnerPID: os.Getpid()}, nil, false, "stale (port closed)"},
+		{"lan supervisor gone", state.Entry{Port: 3000, Transport: "lan", ProxyPort: up, OwnerPID: 1 << 30}, nil, false, "stale (process gone)"},
+		{"pending live", state.Entry{Port: 3000, Transport: "pending", OwnerPID: os.Getpid()}, nil, false, "starting"},
+		{"pending dead", state.Entry{Port: 3000, Transport: "pending", OwnerPID: 1 << 30}, nil, false, "stale (start died)"},
+		{"cloudflare no pid", state.Entry{Port: up, Transport: "cloudflare"}, nil, false, "unknown (no tunnel pid)"},
+		{"cloudflare pid gone", state.Entry{Port: up, Transport: "cloudflare", PID: 1 << 30}, nil, false, "stale (tunnel process gone)"},
+		{"bad transport", state.Entry{Port: 3000, Transport: "bogus"}, nil, true, "unknown (bad transport)"},
+		{"serve unknown", state.Entry{Port: 3000, Transport: "serve"}, nil, false, "unknown (tailscale unavailable)"},
+		{"serve live", state.Entry{Port: up, Transport: "serve", Front: "443"}, maps, true, "live"},
+		{"serve wrong front", state.Entry{Port: up, Transport: "serve", Front: "9443"}, maps, true, "stale (mapping gone)"},
+		{"serve via proxy live", state.Entry{Port: 3000, Transport: "serve", ProxyPort: up}, maps, true, "live"},
+		{"serve proxy closed", state.Entry{Port: 3000, Transport: "serve", ProxyPort: down}, maps, true, "stale (proxy closed)"},
+		{"serve mapping gone", state.Entry{Port: 3000, Transport: "serve"}, maps, true, "stale (mapping gone)"},
+	}
+	for _, tc := range cases {
+		if got := live(tc.entry, tc.maps, tc.mapsKnown); got != tc.want {
+			t.Fatalf("%s: live() = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

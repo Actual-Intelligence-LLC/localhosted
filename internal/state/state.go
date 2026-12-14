@@ -51,6 +51,52 @@ func lockPath() (string, error) {
 	return filepath.Join(d, "exposures.lock"), nil
 }
 
+// setupLockPath is the cross-process lock that serializes exposure setup.
+func setupLockPath() (string, error) {
+	d, err := dir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "setup.lock"), nil
+}
+
+// AcquireSetup blocks until this process owns the setup lock, reporting whether
+// it had to wait. Exposure setup is check-then-act across two shared resources
+// (the state entry for a port and the tailscale https front), so two runs that
+// start together could otherwise both pass the ownership checks and clobber
+// each other. Call the returned release before the slow transport call and
+// before blocking in the supervisor; process exit releases it anyway.
+func AcquireSetup() (release func(), waited bool, err error) {
+	p, err := setupLockPath()
+	if err != nil {
+		return nil, false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, false, err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false, err
+	}
+	busy, err := tryLockFile(f)
+	if err != nil {
+		f.Close()
+		return nil, false, err
+	}
+	if busy {
+		waited = true
+		if err := lockFile(f); err != nil {
+			f.Close()
+			return nil, false, err
+		}
+	}
+	// Unlock errors are not actionable: closing the handle drops the lock.
+	return func() {
+		_ = unlockFile(f)
+		f.Close()
+	}, waited, nil
+}
+
 // withLock serializes read-modify-write operations across processes. Load and
 // save are unlocked on purpose: callers that already hold the lock call them
 // directly, and locking here would deadlock. Advisory locks die with the
@@ -93,11 +139,31 @@ func Load() ([]Entry, error) {
 	}
 	var out []Entry
 	if err := json.Unmarshal(data, &out); err != nil {
-		bak := p + ".corrupt"
-		_ = os.Rename(p, bak)
-		return nil, fmt.Errorf("state file corrupt (moved to %s): %w", bak, err)
+		// Never move the file from a read path: a live mapping may exist, and a
+		// quarantined file would make the next `lqr kill` claim lqr never
+		// managed the port. The caller decides what to do with it.
+		return nil, fmt.Errorf("state file corrupt at %s (move it aside, then run `tailscale serve status` and turn off any stale front with `tailscale serve --https=<front> off`): %w", p, err)
 	}
-	return out, nil
+	return dedupe(out), nil
+}
+
+// dedupe keeps the last entry for each port, matching Upsert's replace rule, so
+// a hand-edited or partially written file cannot produce duplicate rows.
+func dedupe(entries []Entry) []Entry {
+	if len(entries) < 2 {
+		return entries
+	}
+	last := make(map[int]int, len(entries))
+	for i, e := range entries {
+		last[e.Port] = i
+	}
+	out := make([]Entry, 0, len(last))
+	for i, e := range entries {
+		if last[e.Port] == i {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func save(entries []Entry) error {

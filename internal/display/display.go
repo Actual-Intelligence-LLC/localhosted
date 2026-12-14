@@ -10,15 +10,15 @@ func PrintResult(url string, port int, transport string) {
 	fmt.Printf("  URL: %s\n\n", url)
 	switch transport {
 	case "funnel":
-		fmt.Println("  PUBLIC via tailscale funnel — reachable without Tailscale.")
+		fmt.Println("  PUBLIC via tailscale funnel - reachable without Tailscale.")
 		fmt.Println("  Phone: just open the URL (works with Private Relay on).")
 		fmt.Println("  Kill:  lqr kill <port>")
 	case "serve":
-		fmt.Println("  PRIVATE via tailscale serve — tailnet only.")
+		fmt.Println("  PRIVATE via tailscale serve - tailnet only.")
 		fmt.Println("  Phone: Tailscale ON, Private Relay can break MagicDNS.")
 		fmt.Println("  Kill:  lqr kill <port>")
 	default: // cloudflare
-		fmt.Println("  PUBLIC via cloudflare quick tunnel — reachable without Tailscale.")
+		fmt.Println("  PUBLIC via cloudflare quick tunnel - reachable without Tailscale.")
 		fmt.Println("  Phone: just open the URL. URL is RANDOM, changes every run.")
 		fmt.Println("  Kill:  lqr kill <port>  (kills local cloudflared)")
 	}
@@ -43,7 +43,7 @@ func PrintStatus(protected bool, expiresAt time.Time, transport string) {
 func PrintLAN(url string, port int) {
 	fmt.Printf("\n  lqr -> localhost:%d\n", port)
 	fmt.Printf("  URL: %s\n\n", url)
-	fmt.Println("  LAN via wifi — same network only, no tailscale.")
+	fmt.Println("  LAN via wifi - same network only, no tailscale.")
 	fmt.Println("  Phone: join same wifi, open URL as-is.")
 	fmt.Println("  Note: lqr proxies the app; it can stay bound to localhost.")
 	fmt.Println("  Kill:  lqr kill <port>  (stops the proxy; app keeps running)")

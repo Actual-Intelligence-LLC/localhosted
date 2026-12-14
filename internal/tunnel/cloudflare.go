@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -46,7 +47,7 @@ func closeJob(job io.Closer) {
 }
 
 // ServeQuick opens a cloudflare quick tunnel to 127.0.0.1:port and returns
-// the random public URL. URL is random per run by design — warn accordingly.
+// the random public URL. URL is random per run by design - warn accordingly.
 // The scanner goroutine drains stderr until the process exits, so a chatty
 // tunnel never blocks on a full pipe. Exactly one goroutine calls Wait.
 func ServeQuick(port int) (*QuickTunnel, error) {
@@ -83,7 +84,7 @@ func ServeQuick(port int) (*QuickTunnel, error) {
 	found := make(chan string, 1)
 	type exit struct {
 		err  error
-		tail string
+		tail []string
 	}
 	exited := make(chan exit, 1)
 	go func() {
@@ -104,7 +105,7 @@ func ServeQuick(port int) (*QuickTunnel, error) {
 				}
 			}
 		}
-		exited <- exit{err: cmd.Wait(), tail: strings.Join(tail, " | ")}
+		exited <- exit{err: cmd.Wait(), tail: tail}
 	}()
 
 	select {
@@ -119,12 +120,32 @@ func ServeQuick(port int) (*QuickTunnel, error) {
 		default:
 		}
 		closeJob(job) // child already reaped by cmd.Wait above
-		if ex.tail != "" {
-			return nil, fmt.Errorf("cloudflared exited before publishing URL: %v: %s", ex.err, ex.tail)
-		}
-		return nil, fmt.Errorf("cloudflared exited before publishing URL: %v", ex.err)
+		return nil, startError(ex.err, ex.tail)
 	case <-time.After(25 * time.Second):
 		stop()
-		return nil, fmt.Errorf("timed out waiting for trycloudflare URL (blocked network?)")
+		return nil, fmt.Errorf("timed out waiting for trycloudflare URL after 25s (blocked network? try --via tailscale or --lan)")
 	}
+}
+
+// startError turns cloudflared's last stderr lines into a message a user can
+// act on. The account-less-tunnel banner is dropped: it buries the real line.
+func startError(err error, tail []string) error {
+	kept := make([]string, 0, len(tail))
+	for _, line := range tail {
+		if strings.Contains(line, "Thank you for trying Cloudflare Tunnel") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	msg := strings.Join(kept, " | ")
+	// Cloudflare throttles quick-tunnel creation per network; retrying at once
+	// repeats the 429, so name the alternatives rather than a timeout we cannot
+	// promise (observed windows outlast five minutes).
+	if strings.Contains(msg, "429") || strings.Contains(msg, "Tunnelstore request failed") {
+		return errors.New("cloudflare is rate-limiting new quick tunnels from this network (429); retry later, or rerun with --via tailscale or --lan")
+	}
+	if msg != "" {
+		return fmt.Errorf("cloudflared exited before publishing URL: %v: %s (try --via tailscale or --lan)", err, msg)
+	}
+	return fmt.Errorf("cloudflared exited before publishing URL: %v", err)
 }

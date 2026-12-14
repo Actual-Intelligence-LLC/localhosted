@@ -23,6 +23,8 @@ Local by default: tailnet-only when Tailscale is up, LAN otherwise.
 | `lqr [port] --public` | Public internet. Tailscale funnel when up, otherwise a Cloudflare quick tunnel. Requires an explicit port. |
 | `lqr [port] --private` | Explicit tailnet-only via `tailscale serve`. |
 | `lqr [port] --lan` | Same-Wi-Fi `http://<lan-ip>:<proxy-port>` link. No Tailscale involved. |
+| `lqr [port] --via cloudflare` | Cloudflare quick tunnel only. Implies `--public`. Tailscale is never probed, even when it is running. |
+| `lqr [port] --via tailscale` | Tailscale only. Serve for a local link, funnel with `--public`. No LAN or cloudflare fallback. |
 | `lqr [port] --password -` | Read the password from stdin. Behind a tunnel this fronts the app; on LAN it protects the lqr link only. `LQR_PASSWORD` also works. |
 | `lqr [port] --expires 2h` | Auto-teardown after duration (`30m`, `8h`). Default 8h on public, none otherwise. `0` disables. On LAN it stops the proxy; the app keeps running. |
 | `lqr [port] --color` | Random light QR background. Terminal only, scannable, never affects the code. |
@@ -97,6 +99,11 @@ issues). It is omitted when empty. A fatal example:
   `--expires` on LAN stops the proxy; the app keeps running. If the only
   address is public, `--lan` refuses; use `--public` or `--private`.
 
+- Cloudflare quick tunnels are throttled per network. A `429` / `Tunnelstore request failed` means retry later (the wait can outlast several minutes), or use `--via tailscale` or `--lan`. Each quick tunnel also caps at 200 in-flight requests.
+- A start reserves its port and front before opening the tunnel, so a second start on another port does not wait for it. If a start dies mid-setup, `lqr ls` shows `starting` or `stale (start died)` and `lqr kill <port>` cleans the reservation and any partial mapping.
+- Each tailnet exposure takes the next free https front: the first is `https://<node>.<tail>.ts.net`, later ones are `https://<node>.<tail>.ts.net:8443`, or `:9443` when something already holds 8443. Private exposures use 443, 8443, 9443, 10443, 12443, then the lowest free front from 20000 upward; funnel allows only 443, 8443, and 10000. lqr skips any front another service already serves.
+- Behind lqr's proxy the app sees `Host: localhost:<port>` and the phone's host in `X-Forwarded-Host`, so Host-validating dev servers (Vite `allowedHosts`, Django `ALLOWED_HOSTS`, Rails) accept the request.
+- `--via tailscale` never falls back to LAN or cloudflare; `--via cloudflare` never probes tailscale and implies `--public`, so the password and expiry rules apply. A pinned transport that cannot start fails with the reason and a hint, not a silent switch.
 - The supervisor owns the proxy process. Use a persistent background
   mechanism, not a subshell tied to your session: if the shell dies, the proxy
   stops. A tailscale mapping persists in tailscaled config, so run

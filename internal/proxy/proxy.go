@@ -27,12 +27,20 @@ func Start(targetPort int, password, proto string, extraIPs ...string) (proxyPor
 	}
 	target := &url.URL{Scheme: "http", Host: net.JoinHostPort("localhost", strconv.Itoa(targetPort))}
 	rp := httputil.NewSingleHostReverseProxy(target)
+	// the stdlib director rewrites URL.Host but leaves Host as the client's:
+	// dev servers that validate Host (vite, webpack, django, rails) reject it.
+	director := rp.Director
+	rp.Director = func(r *http.Request) {
+		director(r)
+		r.Host = target.Host
+	}
 
 	forwarded := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("X-Forwarded-Proto", proto)
-		if r.Header.Get("X-Forwarded-Host") == "" {
-			r.Header.Set("X-Forwarded-Host", r.Host)
-		}
+		// the proxy owns the forwarded host: a client-supplied value would let
+		// an app that trusts it generate attacker-chosen absolute URLs.
+		r.Header.Set("X-Forwarded-Host", r.Host)
+		r.Header.Del("Forwarded") // lqr never emits it; drop spoofed values
 		rp.ServeHTTP(w, r)
 	})
 

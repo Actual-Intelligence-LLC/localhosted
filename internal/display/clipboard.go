@@ -18,7 +18,7 @@ func CopyURLSilent(url string) error {
 
 // CopyURL copies the printed (clean, credential-free) URL to the clipboard.
 // The autologin QR variant never lands here: clipboard history and pastes
-// persist, screen QRs don't. Failures warn only — headless sessions and
+// persist, screen QRs don't. Failures warn only - headless sessions and
 // missing linux backends are normal, never fatal.
 func CopyURL(url string) {
 	if err := CopyURLSilent(url); err != nil {

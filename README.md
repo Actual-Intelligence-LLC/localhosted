@@ -60,6 +60,8 @@ lqr <port>                            # local: tailnet when Tailscale is up, LAN
 lqr <port> --public                   # public internet: funnel, or a cloudflare quick tunnel
 lqr <port> --private                  # explicit tailnet-only
 lqr <port> --lan                      # same Wi-Fi link, no Tailscale involved
+lqr <port> --public --via cloudflare  # public, cloudflare only; tailscale is never probed
+lqr <port> --public --via tailscale   # public, funnel only; no cloudflare fallback
 lqr <port> --public --expires 2h      # public, auto-teardown after two hours
 lqr <port> --password -               # read the password from stdin
 LQR_PASSWORD=pw lqr <port> --public   # same, without the secret in argv
@@ -68,7 +70,7 @@ lqr ls                                # what is exposed now, live or stale
 lqr kill <port>                       # tear down one exposure (tracked ports only)
 ```
 
-Flags work before or after the port: `lqr --public <port>` matches `lqr <port> --public`. Omit the port and `lqr` scans common ports (3000, 8080, 4096, 8000, 5173, and others). `--public` requires an explicit port, so a scanned service is never published by accident.
+Flags work before or after the port: `lqr --public <port>` matches `lqr <port> --public`. Omit the port and `lqr` scans common ports (3000, 8080, 4096, 8000, 5173, and others). `--public` requires an explicit port, so a scanned service is never published by accident. `--via tailscale` and `--via cloudflare` pin the transport and never probe the other one; `--via cloudflare` implies `--public` and keeps the same port rule. A pinned transport that cannot start fails with the reason and a hint instead of switching silently.
 
 With `--json`, failures still print one object with a human-readable `errors` array and exit non-zero. `--json` also works on `lqr ls`, `lqr kill`, and `--version`. A LAN expose prints its object and then stays in the foreground while the proxy runs; launch it detached and read the first line.
 
@@ -76,17 +78,23 @@ With `--json`, failures still print one object with a human-readable `errors` ar
 
 `lqr` picks the first transport that works. Passing `--private`, `--lan`, or `--public` always wins over the automatic pick.
 
+`--via tailscale` and `--via cloudflare` choose the transport directly. With `--via tailscale`, the private link uses serve and the public link uses funnel, and a node without funnel enabled fails instead of falling back. With `--via cloudflare`, tailscale is not probed at all. Neither flag touches the LAN transport: use `--lan` for a same-Wi-Fi link. Several tailnet exposures can run at once; each gets its own front.
+
 | Transport | Address | Reachable | When |
 |---|---|---|---|
-| Tailscale serve | `https://<node>.<tail>.ts.net` | tailnet only | default when Tailscale is up |
-| Tailscale funnel | same address | anywhere | `--public` with Tailscale up |
+| Tailscale serve | `https://<node>.<tail>.ts.net` (next exposure: `:8443`, `:9443`, ...) | tailnet only | default when Tailscale is up |
+| Tailscale funnel | `https://<node>.<tail>.ts.net` (next free front: `:8443` or `:10000`) | anywhere | `--public` with Tailscale up |
 | Cloudflare quick tunnel | `https://<random>.trycloudflare.com` | anywhere | `--public` without Tailscale; the address changes every run |
 | LAN plus QR | `http://<lan-ip>:<proxy-port>` | same Wi-Fi | Tailscale down, or `--lan` |
 | LAN link | same as above, printed text only | same Wi-Fi | output is piped, or the QR cannot render |
 
+Each tailnet exposure takes the next free https front on the node: the first is `https://<node>.<tail>.ts.net`, later ones gain a port (`:8443`, or `:9443` when something already holds 8443). Private exposures use 443, 8443, 9443, 10443, 12443, then the lowest free front from 20000 upward. Funnel only permits 443, 8443, and 10000, so a public node has three slots. lqr never reuses a front another service already serves. A start reserves its port and front before opening the tunnel, so a second start on another port proceeds immediately; a second start on the same port refuses while the first is still coming up.
+
+Cloudflare creates quick tunnels without an account, but it throttles new ones per network. A `429` or `Tunnelstore request failed` means that quota is spent: retry later, or pin `--via tailscale`/`--lan`. The wait can outlast several minutes. Cloudflare also caps each quick tunnel at 200 in-flight requests.
+
 With `--password`, the QR signs the phone in directly. The printed link and the clipboard never include the password; the browser asks for it.
 
-LAN mode always uses lqr's proxy as the LAN listener, so a loopback-only app works. Without `--password`, that proxy is open to the same Wi-Fi; with a password, it prompts. If the app also binds the LAN interface, it stays reachable directly, so the password only protects the lqr link. LAN has no TLS, and `lqr` stays in the foreground while the proxy runs. An expiry stops the proxy; the app keeps running. If the machine's only address is public, `--lan` refuses; use `--public` with a password and expiry, or `--private`.
+LAN mode always uses lqr's proxy as the LAN listener, so a loopback-only app works. The proxy sends `Host: localhost:<app-port>` upstream and the phone's host in `X-Forwarded-Host`, so dev servers that validate Host (Vite, Django, Rails) work. Without `--password`, that proxy is open to the same Wi-Fi; with a password, it prompts. If the app also binds the LAN interface, it stays reachable directly, so the password only protects the lqr link. LAN has no TLS, and `lqr` stays in the foreground while the proxy runs. An expiry stops the proxy; the app keeps running. If the machine's only address is public, `--lan` refuses; use `--public` with a password and expiry, or `--private`.
 
 ## Skill
 
