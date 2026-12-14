@@ -20,9 +20,22 @@ Fork, branch, open a pull request against `main`. Explain what changed and why i
 
 Model-written contributions are allowed and welcome. The same workflow rules apply, with two of their own: say in the pull request which parts the model wrote, and keep the diff reviewable by keeping it small, explained, and verified by a real run. Every pull request, human or model, gets a manual review before acceptance. Nothing merges on green CI alone.
 
+## macOS contributors needed
+
+The maintainer does not have a Mac. CI runs `go test ./...` on `macos-latest`, and releases build darwin amd64 and arm64, but the app has not been verified on real macOS hardware. This is the highest-value contribution right now.
+
+What is unverified:
+
+1. Tailscale Desktop paths (`/Applications/Tailscale.app/Contents/MacOS/Tailscale`) and `serve`/`funnel` behavior.
+2. Clipboard support and QR rendering in Terminal.
+3. Signal handling: SIGTERM and SIGHUP teardown.
+4. Process cleanup: macOS has no parent-death signal, so a SIGKILLed `lqr` can leave `cloudflared` running.
+
+If you have a Mac, run the checks, expose a local server with `--private`, `--lan`, and `--password`, then run `lqr kill`. Report what breaks with your macOS version and architecture. The hard-kill test is the most useful: start a cloudflare expose, `kill -9` the lqr process, and check whether `cloudflared` is still running. Open an issue even if everything passes; a confirmed pass on Apple Silicon is as useful as a bug report.
+
 ## Releases
 
-Maintainers cut releases by pushing a semver tag (`v0.1.0`). GoReleaser builds Windows, Linux, and macOS binaries plus checksums. Verify first with `goreleaser release --snapshot`.
+Maintainers cut releases by pushing a semver tag (`v1.1.0`). GoReleaser builds Windows, Linux, and macOS binaries plus checksums. Verify first with `goreleaser release --snapshot`.
 
 ## Docs
 

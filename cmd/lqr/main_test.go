@@ -2,12 +2,14 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Actual-Intelligence-LLC/localhosted/internal/state"
 	"github.com/Actual-Intelligence-LLC/localhosted/internal/tunnel"
@@ -158,6 +160,40 @@ func TestParseArgs(t *testing.T) {
 	got := parseArgs([]string{"--expires", "--json", "kill", "18300"})
 	if got.err == nil || got.subcmd != "kill" || got.subArg != "18300" {
 		t.Fatalf("subcommand lost after a bad value: %+v", got)
+	}
+}
+
+func TestRetryQuickTunnel(t *testing.T) {
+	throttled := fmt.Errorf("start: %w", tunnel.ErrQuickTunnelThrottled)
+
+	calls := 0
+	qt, err := retryQuickTunnel(3000, []time.Duration{0, 0}, func(int) (*tunnel.QuickTunnel, error) {
+		calls++
+		if calls < 3 {
+			return nil, throttled
+		}
+		return &tunnel.QuickTunnel{URL: "https://x.trycloudflare.com"}, nil
+	})
+	if err != nil || calls != 3 || qt == nil || qt.URL == "" {
+		t.Fatalf("retry until success: calls=%d qt=%v err=%v", calls, qt, err)
+	}
+
+	calls = 0
+	_, err = retryQuickTunnel(3000, []time.Duration{0, 0}, func(int) (*tunnel.QuickTunnel, error) {
+		calls++
+		return nil, errors.New("boom")
+	})
+	if err == nil || calls != 1 {
+		t.Fatalf("non-throttle retried: calls=%d err=%v", calls, err)
+	}
+
+	calls = 0
+	_, err = retryQuickTunnel(3000, []time.Duration{0, 0}, func(int) (*tunnel.QuickTunnel, error) {
+		calls++
+		return nil, throttled
+	})
+	if !errors.Is(err, tunnel.ErrQuickTunnelThrottled) || calls != 3 {
+		t.Fatalf("exhausted: calls=%d err=%v", calls, err)
 	}
 }
 

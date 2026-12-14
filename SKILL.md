@@ -41,8 +41,10 @@ With `--json`, stdout carries a JSON object. A normal expose prints one
 object. A fatal error also prints one object and exits non-zero. A supervisor
 that loses its tunnel prints a second object with the failure reason. A LAN
 expose prints its object, then stays in the foreground while the proxy runs;
-launch it detached and read the first line. All human warnings and notices go
-to stderr as well.
+launch it detached and read the first line. A successful object can still carry
+warnings in `errors` (retry notices, a missing password), so use the exit code
+and `url`, not the presence of `errors`, to decide success. All human warnings
+and notices go to stderr as well.
 
 ```json
 {"url":"https://<node>.<tail>.ts.net","qr_url":"https://lqr:<pw>@<node>.<tail>.ts.net","port":3000,"transport":"funnel","protected":true,"expires_at":"2026-12-06T18:23:54-06:00"}
@@ -55,7 +57,16 @@ log `qr_url`: it contains the password.
 
 `errors` is an array of human-readable messages. It includes fatal errors and
 non-fatal warnings (public IP, missing password, state problems, clipboard/QR
-issues). It is omitted when empty. A fatal example:
+issues). It is omitted when empty. It is a message list, not a failure flag: a
+successful expose can carry warnings and still exit 0, for example when a
+throttled cloudflare start succeeds on a retry:
+
+```json
+{"url":"https://x.trycloudflare.com","port":3000,"transport":"cloudflare","protected":false,"errors":["cloudflare is rate-limiting new quick tunnels; retrying in 20s (attempt 2 of 3)"]}
+```
+
+Exit code 0 with a non-empty `url` means success. A fatal result has an empty
+`url` and a non-zero exit. A fatal example:
 
 ```json
 {"url":"","port":0,"transport":"","protected":false,"errors":["nothing listening on 127.0.0.1:3000"]}
@@ -76,7 +87,7 @@ issues). It is omitted when empty. A fatal example:
 `lqr kill all --json` omits `port`/`transport` and reports `"removed":N`. `lqr --version --json`:
 
 ```json
-{"version":"0.2.0","commit":"...","built":"..."}
+{"version":"1.1.0","commit":"...","built":"..."}
 ```
 
 `-h` is not an error: usage goes to stderr and no object is printed.
@@ -86,10 +97,10 @@ issues). It is omitted when empty. A fatal example:
 1. Public link ⇒ `--public` plus a password and `--expires`. No exceptions for demos.
 2. Exec-capable tools (opencode, Jupyter, anything with file/shell access):
    prefer `--private` or `--lan`; public only with password + short expiry.
-3. With `--password`, any expiry, or LAN mode, the process blocks in the
-   foreground as a supervisor — launch it detached and read the first stdout line.
+3. With `--password`, any expiry, LAN mode, or cloudflare, the process blocks in the
+   foreground as a supervisor. Launch it detached and read the first stdout line.
 4. Never `kill` ports this skill didn't expose; `lqr` refuses them anyway.
-5. When done, `lqr kill <port>` — or, for public links, let the expiry reap it. Verify with `lqr ls`.
+5. When done, `lqr kill <port>`, or, for public links, let the expiry reap it. Verify with `lqr ls`.
 
 ## Gotchas (learned the hard way)
 
@@ -99,7 +110,8 @@ issues). It is omitted when empty. A fatal example:
   `--expires` on LAN stops the proxy; the app keeps running. If the only
   address is public, `--lan` refuses; use `--public` or `--private`.
 
-- Cloudflare quick tunnels are throttled per network. A `429` / `Tunnelstore request failed` means retry later (the wait can outlast several minutes), or use `--via tailscale` or `--lan`. Each quick tunnel also caps at 200 in-flight requests.
+- Cloudflare quick tunnels are throttled per network. A `429` / `Tunnelstore request failed` means retry later (the wait can outlast several minutes), or use `--via tailscale` or `--lan`. Explicit `--via cloudflare` waits 20s after the first throttled failure and 60s after the second; the automatic fallback does not retry. A cloudflare exposure always runs a foreground supervisor because the tunnel child must stay alive, even with `--expires 0`. Each quick tunnel also caps at 200 in-flight requests.
+- A supervisor terminated by `lqr kill` exits non-zero; `lqr kill` itself returns 0. Do not read the exposure process's exit code as the kill result.
 - A start reserves its port and front before opening the tunnel, so a second start on another port does not wait for it. If a start dies mid-setup, `lqr ls` shows `starting` or `stale (start died)` and `lqr kill <port>` cleans the reservation and any partial mapping.
 - Each tailnet exposure takes the next free https front: the first is `https://<node>.<tail>.ts.net`, later ones are `https://<node>.<tail>.ts.net:8443`, or `:9443` when something already holds 8443. Private exposures use 443, 8443, 9443, 10443, 12443, then the lowest free front from 20000 upward; funnel allows only 443, 8443, and 10000. lqr skips any front another service already serves.
 - Behind lqr's proxy the app sees `Host: localhost:<port>` and the phone's host in `X-Forwarded-Host`, so Host-validating dev servers (Vite `allowedHosts`, Django `ALLOWED_HOSTS`, Rails) accept the request.
@@ -108,10 +120,13 @@ issues). It is omitted when empty. A fatal example:
   mechanism, not a subshell tied to your session: if the shell dies, the proxy
   stops. A tailscale mapping persists in tailscaled config, so run
   `lqr kill <port>` (or check `lqr ls`) afterward. On Unix, SIGTERM and SIGHUP
-  trigger teardown.
-- The tailscale mapping is the default `:443` front. If another service already
-  serves `:443`, `lqr` refuses rather than overwriting it; free that front with
-  `tailscale serve --https=443 off` first if it is disposable.
+  trigger teardown. On macOS a SIGKILLed lqr can leave `cloudflared` running;
+  after a crash, check `pgrep cloudflared`. Linux uses a parent-death signal and
+  Windows a job object, so the direct child dies with lqr there.
+- lqr prefers the `:443` front and takes the next free one when another service
+  already serves it; it never overwrites an existing mapping. Free `:443` with
+  `tailscale serve --https=443 off` only if you want the bare hostname and it is
+  disposable.
 - `--password` values with `@ : / %` are fine but must be shell-quoted.
   Prefer `LQR_PASSWORD` or `--password -`: a flag value is visible in the
   process list and shell history.

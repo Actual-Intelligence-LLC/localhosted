@@ -358,7 +358,13 @@ func main() {
 			if !reserved {
 				reserve("")
 			}
-			qt, qerr := tunnel.ServeQuick(exposePort)
+			var qt *tunnel.QuickTunnel
+			var qerr error
+			if viaChoice == "cloudflare" {
+				qt, qerr = retryQuickTunnel(exposePort, quickRetryDelays, tunnel.ServeQuick)
+			} else {
+				qt, qerr = tunnel.ServeQuick(exposePort)
+			}
 			if qerr != nil {
 				fail("%v", qerr)
 			}
@@ -514,6 +520,27 @@ func publicWarnings(pw string) []string {
 		return nil
 	}
 	return []string{"public link has no password; anyone with the URL can reach it"}
+}
+
+// quickRetryDelays are the waits before each throttled cloudflare retry.
+// Explicit --via cloudflare gets these; the automatic fallback fails fast.
+var quickRetryDelays = []time.Duration{20 * time.Second, 60 * time.Second}
+
+// retryQuickTunnel retries only the throttle error. Attempts are sequential:
+// parallel starts share the same per-network quota, usually fail together, and
+// can publish two tunnels when they do not.
+func retryQuickTunnel(port int, delays []time.Duration, serve func(int) (*tunnel.QuickTunnel, error)) (*tunnel.QuickTunnel, error) {
+	for attempt := 0; ; attempt++ {
+		qt, err := serve(port)
+		if err == nil {
+			return qt, nil
+		}
+		if !errors.Is(err, tunnel.ErrQuickTunnelThrottled) || attempt >= len(delays) {
+			return nil, err
+		}
+		notice.Warnf("cloudflare is rate-limiting new quick tunnels; retrying in %ds (attempt %d of %d)", int(delays[attempt].Seconds()), attempt+2, len(delays)+1)
+		time.Sleep(delays[attempt])
+	}
 }
 
 // choosePublic decides the public transport after the funnel attempt. via is

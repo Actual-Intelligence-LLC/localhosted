@@ -16,6 +16,15 @@ import (
 
 var quickURL = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
 
+// throttleStatus matches the provisioning signatures only when 429 ends the
+// status token, so 4290 does not count.
+var throttleStatus = regexp.MustCompile(`(failed with status|unexpected HTTP status) 429([^0-9]|$)`)
+
+// ErrQuickTunnelThrottled reports Cloudflare's per-network throttle on new
+// quick tunnels. Waiting and retrying can succeed; retrying immediately
+// repeats the 429.
+var ErrQuickTunnelThrottled = errors.New("cloudflare is rate-limiting new quick tunnels from this network")
+
 // QuickTunnel is a live cloudflared quick tunnel. The URL dies with the
 // child process: Stop is the only teardown, there is nothing server-side
 // to reset (unlike tailscale serve state, which persists).
@@ -35,9 +44,17 @@ func CloudflaredAvailable() bool {
 	return ok
 }
 
-// findQuickURL extracts the public URL from one cloudflared log line.
+// findQuickURL extracts the public URL from one cloudflared log line. The
+// control-plane host (api.trycloudflare.com) also matches the URL shape, so an
+// error line like Post "https://api.trycloudflare.com/tunnel": ... must not be
+// mistaken for a tunnel. A line can hold both, so take the first real one.
 func findQuickURL(line string) string {
-	return quickURL.FindString(line)
+	for _, u := range quickURL.FindAllString(line, -1) {
+		if u != "https://api.trycloudflare.com" {
+			return u
+		}
+	}
+	return ""
 }
 
 func closeJob(job io.Closer) {
@@ -53,6 +70,7 @@ func closeJob(job io.Closer) {
 func ServeQuick(port int) (*QuickTunnel, error) {
 	target := "http://localhost:" + strconv.Itoa(port)
 	cmd := command(cloudflaredBinary(), "tunnel", "--url", target)
+	setProcAttrs(cmd)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return nil, err
@@ -71,12 +89,16 @@ func ServeQuick(port int) (*QuickTunnel, error) {
 
 	done := make(chan struct{})
 	stop := sync.OnceFunc(func() {
-		if cmd.Process != nil {
-			cmd.Process.Kill()
-		}
+		// If the scanner already reaped the child, skip the kill: the pid (and
+		// its group on Linux) may have been reused by an unrelated process.
 		select {
 		case <-done:
-		case <-time.After(3 * time.Second):
+		default:
+			killProcess(cmd)
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+			}
 		}
 		closeJob(job) // only after the kill + reap; it would kill the child itself
 	})
@@ -140,12 +162,30 @@ func startError(err error, tail []string) error {
 	msg := strings.Join(kept, " | ")
 	// Cloudflare throttles quick-tunnel creation per network; retrying at once
 	// repeats the 429, so name the alternatives rather than a timeout we cannot
-	// promise (observed windows outlast five minutes).
-	if strings.Contains(msg, "429") || strings.Contains(msg, "Tunnelstore request failed") {
-		return errors.New("cloudflare is rate-limiting new quick tunnels from this network (429); retry later, or rerun with --via tailscale or --lan")
+	// promise (observed windows outlast five minutes). Match the specific
+	// provisioning signatures, with a digit boundary so 4290 does not count.
+	if throttleStatus.MatchString(msg) || strings.Contains(msg, "[10000] Tunnelstore request failed") {
+		return fmt.Errorf("%w (429); retry later, or rerun with --via tailscale or --lan", ErrQuickTunnelThrottled)
 	}
 	if msg != "" {
-		return fmt.Errorf("cloudflared exited before publishing URL: %v: %s (try --via tailscale or --lan)", err, msg)
+		return fmt.Errorf("cloudflared exited before publishing URL: %v: %s (try --via tailscale or --lan)", err, sanitizeLog(msg))
 	}
 	return fmt.Errorf("cloudflared exited before publishing URL: %v", err)
+}
+
+// sanitizeLog removes terminal control characters from cloudflared output
+// before it reaches stderr or the JSON error array. The rest of an escape
+// sequence stays as plain text, which is harmless.
+func sanitizeLog(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r < 0x20, r == 0x7f: // C0 and DEL
+		case r >= 0x80 && r <= 0x9f: // C1
+		case r >= 0x202a && r <= 0x202e: // bidi embeddings and overrides
+		case r >= 0x2066 && r <= 0x2069: // bidi isolates
+		default:
+			return r
+		}
+		return ' '
+	}, s)
 }

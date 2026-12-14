@@ -19,7 +19,7 @@ Local by default: the link lives on your Tailscale tailnet when Tailscale is up,
 ## Quick start
 
 1. Start your app on any port.
-2. Run `lqr <port>` — for example, `lqr 3000`.
+2. Run `lqr <port>`, for example `lqr 3000`.
 3. Scan the QR code, or open the printed link on your phone.
 
 Example output for port 3000:
@@ -28,7 +28,7 @@ Example output for port 3000:
   lqr -> localhost:3000
   URL: https://my-machine.tail1234.ts.net
 
-  PRIVATE via tailscale serve — tailnet only.
+  PRIVATE via tailscale serve - tailnet only.
   Phone: Tailscale ON, Private Relay can break MagicDNS.
   Kill:  lqr kill <port>
 ```
@@ -68,11 +68,12 @@ LQR_PASSWORD=pw lqr <port> --public   # same, without the secret in argv
 lqr <port> --json                     # one JSON object on stdout, also on failure
 lqr ls                                # what is exposed now, live or stale
 lqr kill <port>                       # tear down one exposure (tracked ports only)
+lqr kill all                          # tear down every tracked exposure
 ```
 
 Flags work before or after the port: `lqr --public <port>` matches `lqr <port> --public`. Omit the port and `lqr` scans common ports (3000, 8080, 4096, 8000, 5173, and others). `--public` requires an explicit port, so a scanned service is never published by accident. `--via tailscale` and `--via cloudflare` pin the transport and never probe the other one; `--via cloudflare` implies `--public` and keeps the same port rule. A pinned transport that cannot start fails with the reason and a hint instead of switching silently.
 
-With `--json`, failures still print one object with a human-readable `errors` array and exit non-zero. `--json` also works on `lqr ls`, `lqr kill`, and `--version`. A LAN expose prints its object and then stays in the foreground while the proxy runs; launch it detached and read the first line.
+With `--json`, failures still print one object with a human-readable `errors` array and exit non-zero. A successful run can also carry warnings in `errors`, for example a retry notice or a missing password, so use the exit code and `url` rather than the presence of `errors`. `--json` also works on `lqr ls`, `lqr kill`, and `--version`. A LAN expose prints its object and then stays in the foreground while the proxy runs; launch it detached and read the first line.
 
 ## Transports
 
@@ -90,7 +91,7 @@ With `--json`, failures still print one object with a human-readable `errors` ar
 
 Each tailnet exposure takes the next free https front on the node: the first is `https://<node>.<tail>.ts.net`, later ones gain a port (`:8443`, or `:9443` when something already holds 8443). Private exposures use 443, 8443, 9443, 10443, 12443, then the lowest free front from 20000 upward. Funnel only permits 443, 8443, and 10000, so a public node has three slots. lqr never reuses a front another service already serves. A start reserves its port and front before opening the tunnel, so a second start on another port proceeds immediately; a second start on the same port refuses while the first is still coming up.
 
-Cloudflare creates quick tunnels without an account, but it throttles new ones per network. A `429` or `Tunnelstore request failed` means that quota is spent: retry later, or pin `--via tailscale`/`--lan`. The wait can outlast several minutes. Cloudflare also caps each quick tunnel at 200 in-flight requests.
+Cloudflare creates quick tunnels without an account, but it throttles new ones per network. A throttled start (`429`, `Tunnelstore request failed`, or an API 429) means that quota is spent: retry later, or pin `--via tailscale`/`--lan`. The wait can outlast several minutes. `--via cloudflare` waits 20s after the first throttled failure and 60s after the second, then tries once more; the automatic fallback fails immediately. A cloudflare exposure always runs a foreground supervisor because the tunnel child must stay alive, even with `--expires 0`; `lqr kill` stops it. Cloudflare also caps each quick tunnel at 200 in-flight requests.
 
 With `--password`, the QR signs the phone in directly. The printed link and the clipboard never include the password; the browser asks for it.
 

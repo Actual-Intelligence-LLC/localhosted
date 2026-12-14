@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-`localhosted` is pre-1.0. Security fixes go into the latest release only. If you run an older build, update it and re-check your exposures with `lqr ls`.
+`localhosted` is at 1.x. Security fixes go into the latest release only. If you run an older build, update it and re-check your exposures with `lqr ls`.
 
 ## Sharing safely
 
@@ -26,7 +26,7 @@ Teardown verifies that a tailscale front still points at lqr's backend before re
 - A password lives only in the running process: in the proxy's memory, and in its environment when passed through `LQR_PASSWORD`, or in argv when passed as `--password <value>`.
 - The clipboard and the printed link never include the password. The `--json` result includes it in `qr_url` (matching the QR code), so do not log or capture JSON output from a protected exposure.
 - The auth header is stripped before requests reach your app, so the lqr password does not appear in the app's access logs.
-- Tailscale serve mappings persist in the Tailscale config until `lqr kill` removes them. Cloudflare tunnels die with their process.
+- Tailscale serve mappings persist in the Tailscale config until `lqr kill` removes them. Cloudflare tunnels die with their process on a normal stop. A SIGKILLed `lqr` can leave `cloudflared` running on macOS; after a crash, check `pgrep cloudflared` and `lqr ls`.
 
 ## Reporting a vulnerability
 
